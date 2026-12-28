@@ -22,6 +22,7 @@ Dockerfile            the code-server + Claude Code + tooling image
 local-secure/         the local k3s (k3d) cluster + Kubernetes manifests + up/down scripts
 k8s-run               disposable-pod runner for build/test/analyze
 mobile-controller.js  mobile terminal helper
+claude-statusline.sh  default Claude Code status line; your own in ~/.claude/settings.json replaces it
 ```
 
 ## License

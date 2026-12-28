@@ -17,6 +17,7 @@ on:
       - 'k8s-run'
       - 'k8s-dev'
       - 'claude-managed-settings.json'
+      - 'claude-statusline.sh'
       - 'tmux.conf'
       - 'zshrc'
       - 'skills/**'

@@ -173,7 +173,10 @@ COPY skills/ /etc/claude-skills/
 # Per-deploy drop-ins go in /etc/claude-code/managed-settings.d/ (mounted by the
 # deployment); home gets only this generic baseline.
 COPY claude-managed-settings.json /etc/claude-code/managed-settings.json
-RUN chmod +x /usr/local/bin/start-ttyd.sh /usr/local/bin/start-remote-shell.sh /usr/local/bin/k8s-run /usr/local/bin/k8s-dev
+# Its statusLine. The path is fixed: dispatch's workspace image is built on this
+# one, brings its own managed settings and points at it.
+COPY claude-statusline.sh /usr/local/bin/claude-statusline.sh
+RUN chmod +x /usr/local/bin/start-ttyd.sh /usr/local/bin/start-remote-shell.sh /usr/local/bin/k8s-run /usr/local/bin/k8s-dev /usr/local/bin/claude-statusline.sh
 
 # Real Node.js from builder (includes npm/npx) — code-server's bundled node is not a full install
 # (npm is the NPM_VERSION installed in the builder, not node:22's bundled one)
