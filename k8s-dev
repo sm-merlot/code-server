@@ -10,7 +10,7 @@
 # language-specific has to be baked into a dev container.
 #
 # Usage:
-#   k8s-dev start --image IMG [--dir RELDIR] [--name N] [--ttl SEC] [--setup CMD]
+#   k8s-dev start --image IMG [--memory SIZE] [--dir RELDIR] [--name N] [--ttl SEC] [--setup CMD]
 #   k8s-dev exec  [--name N] CMD...
 #   k8s-dev stop  [--name N]
 #   k8s-dev status
@@ -23,6 +23,7 @@ IMAGE=""
 RELDIR=""
 SETUP=""
 TTL="${KDEV_TTL:-3600}"
+MEMORY="${KDEV_MEMORY:-4Gi}"
 
 usage() {
   cat <<'EOF'
@@ -30,6 +31,8 @@ k8s-dev: a warm pod you exec into, for repeated checks
 
   start   create the pod (no-op if it is already running)
     --image  IMAGE   container image (required)
+    --memory SIZE    memory limit in Mi or Gi (default: 4Gi); the pod is killed
+                     when it needs more
     --dir    RELDIR  working dir under /data/workspace
     --name   N       pod name suffix, so several can coexist (default: kdev)
     --ttl    SEC     idle seconds before it exits on its own (default: 3600)
@@ -46,17 +49,53 @@ EOF
 
 pod_name() { echo "${NAME}-$(id -u)"; }
 
+# A pod being deleted still has the phase "Running" for up to 30 seconds. The
+# deletion time in front makes it count as not running, so start replaces it.
 pod_phase() {
   kubectl get pod "$(pod_name)" -n "$NAMESPACE" \
-    -o jsonpath='{.status.phase}' 2>/dev/null || true
+    -o jsonpath='{.metadata.deletionTimestamp}{.status.phase}' 2>/dev/null || true
+}
+
+# The memory limit as Kubernetes stores it: it turns 4096Mi into 4Gi.
+pod_limit() {
+  kubectl get pod "$(pod_name)" -n "$NAMESPACE" \
+    -o jsonpath='{.spec.containers[0].resources.limits.memory}' 2>/dev/null || true
+}
+
+wanted_limit() {
+  local n="${MEMORY%Mi}"
+  if [[ "$MEMORY" == *Mi ]] && (( n % 1024 == 0 )); then
+    echo "$(( n / 1024 ))Gi"
+  else
+    echo "$MEMORY"
+  fi
+}
+
+oom_killed() {
+  [[ "$(kubectl get pod "$(pod_name)" -n "$NAMESPACE" \
+    -o jsonpath='{.status.containerStatuses[0].state.terminated.reason}' 2>/dev/null)" == "OOMKilled" ]]
+}
+
+oom_message() {
+  echo "==> $(pod_name) was OOMKilled: out of memory (limit $(pod_limit))." >&2
+  echo "    Run k8s-dev start again (and --setup), with a higher --memory, or run less at once." >&2
 }
 
 cmd_start() {
   [[ -z "$IMAGE" ]] && { echo "--image is required" >&2; exit 1; }
+  # Whole Mi or Gi only: Kubernetes reads a bare "4" as 4 bytes.
+  if [[ ! "$MEMORY" =~ ^[1-9][0-9]*(Mi|Gi)$ ]]; then
+    echo "Error: --memory must be a whole number of Mi or Gi, e.g. 512Mi or 8Gi (got: $MEMORY)" >&2
+    exit 1
+  fi
   local pod; pod=$(pod_name)
 
   if [[ "$(pod_phase)" == "Running" ]]; then
     echo "==> $pod already running"
+    local limit; limit=$(pod_limit)
+    if [[ "$limit" != "$(wanted_limit)" ]]; then
+      echo "    Its memory limit stays ${limit:-unset}, not $MEMORY. To change it: k8s-dev stop, then start."
+    fi
     [[ -n "$SETUP" ]] && cmd_exec "$SETUP"
     return 0
   fi
@@ -81,7 +120,7 @@ KEEPER
 
   jq -n \
     --arg name "$pod" --arg ns "$NAMESPACE" --arg image "$IMAGE" \
-    --arg workdir "$workdir" --arg cmd "$keeper" --arg pvc "$PVC" \
+    --arg memory "$MEMORY" --arg workdir "$workdir" --arg cmd "$keeper" --arg pvc "$PVC" \
     '{
       apiVersion: "v1", kind: "Pod",
       # Trivy skips pods with this label key (home: trivy-operator values).
@@ -96,6 +135,9 @@ KEEPER
         containers: [{
           name: "dev", image: $image, workingDir: $workdir,
           command: ["/bin/sh", "-c", $cmd],
+          # A small explicit request: left out, it would equal the limit, and the
+          # pod might not fit on the node.
+          resources: {requests: {memory: "64Mi"}, limits: {memory: $memory}},
           securityContext: {
             allowPrivilegeEscalation: false,
             # Root keeps only the file capabilities: on a local disk (ZFS on the
@@ -124,7 +166,7 @@ KEEPER
       --field-selector "involvedObject.name=$pod" --sort-by=.lastTimestamp | tail -5 >&2
     exit 1
   }
-  echo "==> $pod ready (idle timeout ${TTL}s)"
+  echo "==> $pod ready (memory limit $MEMORY, idle timeout ${TTL}s)"
   [[ -n "$SETUP" ]] && cmd_exec "$SETUP"
   return 0
 }
@@ -134,14 +176,29 @@ CHOWN_WRAPPER='d=$PWD; /bin/sh -lc "$1"; rc=$?; if [ "$(id -u)" = 0 ] && [ "$d" 
 cmd_exec() {
   local pod; pod=$(pod_name)
   [[ "$(pod_phase)" != "Running" ]] && {
-    echo "$pod is not running — k8s-dev start first" >&2; exit 1; }
+    if oom_killed; then oom_message; else
+      echo "$pod is not running — k8s-dev start first" >&2
+    fi
+    exit 1; }
   # Reset the idle timer before the command, so a long one cannot expire midway.
   kubectl exec -n "$NAMESPACE" "$pod" -- touch /tmp/.kdev-heartbeat 2>/dev/null || true
   # The pod runs as root (the toolchain images keep their SDK caches root-owned),
   # so hand anything the command created under the working dir back to uid 1000.
   # Otherwise build output, .dart_tool etc. are root-owned and the caller can't
   # delete its worktree. Skipped when the working dir is the whole workspace.
-  kubectl exec -n "$NAMESPACE" "$pod" -- /bin/sh -c "$CHOWN_WRAPPER" sh "$*"
+  local rc=0
+  kubectl exec -n "$NAMESPACE" "$pod" -- /bin/sh -c "$CHOWN_WRAPPER" sh "$*" || rc=$?
+  # Out of memory takes the whole pod down with the command. The exit code does
+  # not tell (137 or 143), and the pod still reads "Running" for a moment, so
+  # after a failure see if it still answers, and if not wait for its status.
+  if [[ $rc -ne 0 ]] && ! kubectl exec -n "$NAMESPACE" "$pod" -- true 2>/dev/null; then
+    for _ in $(seq 1 30); do
+      [[ "$(pod_phase)" != "Running" ]] && break
+      sleep 1
+    done
+    if oom_killed; then oom_message; else echo "==> $pod is no longer running" >&2; fi
+  fi
+  return "$rc"
 }
 
 cmd_stop() {
@@ -152,7 +209,7 @@ cmd_stop() {
 
 cmd_status() {
   kubectl get pods -n "$NAMESPACE" -l app=kdev \
-    -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,AGE:.metadata.creationTimestamp 2>/dev/null \
+    -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,MEMORY:.spec.containers[0].resources.limits.memory,AGE:.metadata.creationTimestamp 2>/dev/null \
     || echo "none"
 }
 
@@ -163,6 +220,7 @@ REST=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --image) IMAGE="$2"; shift 2 ;;
+    --memory) MEMORY="$2"; shift 2 ;;
     --dir)   RELDIR="$2"; shift 2 ;;
     --name)  NAME="$2"; shift 2 ;;
     --ttl)   TTL="$2"; shift 2 ;;
