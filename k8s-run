@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Generic k8s pod runner — mounts workspace PVC and runs a command in any image.
-# Usage: k8s-run --image IMAGE --cmd CMD [--dir RELDIR] [--ns NS] [--pvc PVC] [--keep] [--timeout SEC]
+# Usage: k8s-run --image IMAGE --cmd CMD [--memory SIZE] [--dir RELDIR] [--ns NS] [--pvc PVC] [--keep] [--timeout SEC]
 set -euo pipefail
 
 IMAGE=""
@@ -10,6 +10,7 @@ NAMESPACE="${KRUN_NS:-code-server}"
 PVC="${KRUN_PVC:-code-server-workspace}"
 KEEP=false
 TIMEOUT=600
+MEMORY="${KRUN_MEMORY:-4Gi}"
 
 usage() {
   cat <<'EOF'
@@ -17,6 +18,8 @@ k8s-run: run a command in a disposable k8s pod with workspace access
 
   --image    IMAGE   container image to use (required)
   --cmd      CMD     shell command to run (required)
+  --memory   SIZE    memory limit in Mi or Gi (default: 4Gi); the pod is killed
+                     when it needs more
   --dir      RELDIR  path relative to /data/workspace (default: workspace root)
   --ns       NS      kubernetes namespace (default: code-server)
   --pvc      PVC     workspace PVC to mount at /data/workspace (default: code-server-workspace)
@@ -34,6 +37,7 @@ EOF
 while [[ $# -gt 0 ]]; do
   case $1 in
     --image)   IMAGE="$2";     shift 2;;
+    --memory)  MEMORY="$2";    shift 2;;
     --dir)     RELDIR="$2";    shift 2;;
     --cmd)     CMD="$2";       shift 2;;
     --ns)      NAMESPACE="$2"; shift 2;;
@@ -47,6 +51,11 @@ done
 
 [[ -z "$IMAGE" ]] && { echo "Error: --image required"; usage; }
 [[ -z "$CMD"   ]] && { echo "Error: --cmd required";   usage; }
+# Whole Mi or Gi only: Kubernetes reads a bare "4" as 4 bytes.
+if [[ ! "$MEMORY" =~ ^[1-9][0-9]*(Mi|Gi)$ ]]; then
+  echo "Error: --memory must be a whole number of Mi or Gi, e.g. 512Mi or 8Gi (got: $MEMORY)"
+  exit 1
+fi
 
 # Clean up stale krun pods (finished, older than 1 day) before each run
 STALE=$(kubectl get pod -n "$NAMESPACE" -l app=krun \
@@ -69,6 +78,7 @@ POD_NAME="krun-${IMAGE_SHORT}-$(date +%s)"
 
 echo "==> Pod:     $POD_NAME"
 echo "    Image:   $IMAGE"
+echo "    Memory:  $MEMORY"
 echo "    Workdir: $WORKDIR"
 echo "    Cmd:     $CMD"
 echo ""
@@ -77,6 +87,7 @@ POD_JSON=$(jq -n \
   --arg name    "$POD_NAME" \
   --arg ns      "$NAMESPACE" \
   --arg image   "$IMAGE" \
+  --arg memory  "$MEMORY" \
   --arg workdir "$WORKDIR" \
   --arg cmd     "$CMD" \
   --arg wrapper 'd=$PWD; /bin/sh -c "$1"; rc=$?; if [ "$(id -u)" = 0 ] && [ "$d" != /data/workspace ] && [ "$d" != / ]; then find "$d" -xdev -uid 0 -exec chown -h 1000:1000 {} + 2>/dev/null; fi; exit $rc' \
@@ -115,6 +126,9 @@ POD_JSON=$(jq -n \
         name: "runner",
         image: $image,
         workingDir: $workdir,
+        # A small explicit request: left out, it would equal the limit, and the
+        # pod might not fit on the node.
+        resources: {requests: {memory: "64Mi"}, limits: {memory: $memory}},
         # Root in the pod (SDK caches are root-owned): chown what the command
         # created under the working dir back to uid 1000 (see k8s-dev).
         command: ["/bin/sh", "-c", $wrapper, "sh", $cmd],
@@ -193,6 +207,9 @@ if [[ -z "$EXIT_CODE" ]]; then
   esac
 fi
 
+REASON=$(kubectl get pod "$POD_NAME" -n "$NAMESPACE" \
+  -o jsonpath='{.status.containerStatuses[0].state.terminated.reason}' 2>/dev/null || echo "")
+
 if [[ "$KEEP" == true ]]; then
   echo "==> Kept (exit=$EXIT_CODE). Inspect: kubectl logs -n $NAMESPACE $POD_NAME"
   echo "    Delete:  kubectl delete pod $POD_NAME -n $NAMESPACE"
@@ -205,5 +222,8 @@ if [[ "${EXIT_CODE}" == "0" ]]; then
   exit 0
 else
   echo "==> FAILED (exit=$EXIT_CODE)"
+  if [[ "$REASON" == "OOMKilled" ]]; then
+    echo "    OOMKilled: out of memory (limit $MEMORY). Raise --memory or run less at once."
+  fi
   exit 1
 fi

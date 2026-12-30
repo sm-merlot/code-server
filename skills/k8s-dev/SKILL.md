@@ -30,7 +30,7 @@ If you would stop the pod right after one command, you wanted `k8s-run`.
 ## Usage
 
 ```sh
-k8s-dev start --image IMAGE [--dir RELDIR] [--ttl SEC] [--setup CMD]
+k8s-dev start --image IMAGE [--memory SIZE] [--dir RELDIR] [--ttl SEC] [--setup CMD]
 k8s-dev exec  'command'
 k8s-dev stop
 k8s-dev status
@@ -38,6 +38,21 @@ k8s-dev status
 
 `start` is idempotent — if the pod is already running it is reused, so it is
 safe to call again without checking.
+
+## Memory limit
+
+The pod may use 4Gi by default. When a command needs more, the whole pod is
+killed and `exec` says `OOMKilled`: run `start` and the setup again with a
+higher `--memory` (e.g. `8Gi`), or run less at once. One Flutter test file
+passes with 4Gi; a full suite in 4 shards has not been measured, and 8 shards
+at once used up the memory of the whole NAS (32 GB, no swap).
+
+**Don't raise the memory limit "just in case", only raise it to a reasonable
+amount if required.** Required means an `OOMKilled`, or an earlier run that
+showed the command needs more.
+
+A pod that is already running keeps its old limit, and `start` says so. To
+change it: `k8s-dev stop`, then `start`.
 
 ## Idle timeout — leave the pod running
 

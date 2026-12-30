@@ -38,10 +38,20 @@ flaky/garbage results, or one pod clobbering another's build mid-run.
 
 ## CLI
 ```
-k8s-run --image IMAGE --cmd CMD [--dir RELDIR] [--keep] [--timeout SEC]
+k8s-run --image IMAGE --cmd CMD [--memory SIZE] [--dir RELDIR] [--keep] [--timeout SEC]
 ```
 Namespace + workspace PVC are preset for this sandbox (KRUN_NS env) — do NOT
 pass --ns/--pvc. `--dir` is a path under /data/workspace (slashes are fine).
+
+## Memory limit
+A pod may use 4Gi by default. When it needs more it is killed, and the output
+says `OOMKilled`: raise it (`--memory 8Gi`) or run less at once, e.g. fewer
+test shards. The limit protects the node, which also runs everything else and
+has no swap, and the limits of pods running at the same time add up.
+
+**Don't raise the memory limit "just in case", only raise it to a reasonable
+amount if required.** Required means an `OOMKilled`, or an earlier run that
+showed the command needs more.
 
 ## Common images
 | Tool | Image |
