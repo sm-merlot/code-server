@@ -49,9 +49,9 @@ says `OOMKilled`: raise it (`--memory 8Gi`) or run less at once, e.g. fewer
 test shards. The limit protects the node, which also runs everything else and
 has no swap, and the limits of pods running at the same time add up.
 
-**Do not raise the limit just in case.** Start with the default. Raise it only
-after an `OOMKilled`, or when you know from an earlier run that the command
-needs more, and then one step at a time (8Gi, not the maximum).
+**Don't raise the memory limit "just in case", only raise it to a reasonable
+amount if required.** Required means an `OOMKilled`, or an earlier run that
+showed the command needs more.
 
 ## Common images
 | Tool | Image |

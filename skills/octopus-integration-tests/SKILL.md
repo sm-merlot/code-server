@@ -59,7 +59,8 @@ dotnet test source/Octopus.IntegrationTests/Octopus.IntegrationTests.csproj \
 ```
 
 - The pod may use 4Gi of memory by default. If the run ends with `OOMKilled`,
-  add a higher limit, e.g. `--memory 8Gi`. Do not raise it just in case.
+  add a higher limit, e.g. `--memory 8Gi`. Don't raise it "just in case", only
+  raise it to a reasonable amount if required.
 - `--dir OctopusDeploy` is relative to `/data/workspace` (the mounted PVC).
 - Combine areas with `|`: `--filter "FullyQualifiedName~A|FullyQualifiedName~B"`.
 - Match the SDK in `global.json` (currently `10.0.x` → image `mcr.microsoft.com/dotnet/sdk:10.0`).

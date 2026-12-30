@@ -47,9 +47,9 @@ higher `--memory` (e.g. `8Gi`), or run less at once. One Flutter test file
 passes with 4Gi; a full suite in 4 shards has not been measured, and 8 shards
 at once used up the memory of the whole NAS (32 GB, no swap).
 
-**Do not raise the limit just in case.** Start with the default. Raise it only
-after an `OOMKilled`, or when you know from an earlier run that the command
-needs more, and then one step at a time (8Gi, not the maximum).
+**Don't raise the memory limit "just in case", only raise it to a reasonable
+amount if required.** Required means an `OOMKilled`, or an earlier run that
+showed the command needs more.
 
 A pod that is already running keeps its old limit, and `start` says so. To
 change it: `k8s-dev stop`, then `start`.
